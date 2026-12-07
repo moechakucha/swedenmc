@@ -269,7 +269,11 @@ void GuiIngame_renderGameOverlay(GuiIngame *self, float var1, int var2, int var3
         FontRenderer_drawStringWithShadow(var8, Minecraft_func_21002_o(self->mc), 2, 42, 16777215);
 
         {
-#ifdef _WIN32
+#ifdef MC_MACOS9
+            long maxMem = 0L;
+            long totalMem = 0L;
+            long freeMem = 0L;
+#elif defined(_WIN32)
             MEMORYSTATUSEX ms;
             ms.dwLength = sizeof(ms);
             GlobalMemoryStatusEx(&ms);

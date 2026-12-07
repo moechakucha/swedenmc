@@ -41,7 +41,8 @@ void GuiAchievement_queueTakenAchievement(GuiAchievement *self, Achievement *var
 
 void GuiAchievement_queueAchievementInformation(GuiAchievement *self, Achievement *var1) {
     self->field_25085_d = var1->base.statName;
-    self->field_25084_e = Achievement_getDescription(var1);
+    self->field_25084_e =
+        Achievement_getDescriptionWithKey(var1, self->theGame ? self->theGame->gameSettings : NULL);
     self->field_25083_f = millis_now() - 2500LL;
     self->theAchievement = var1;
     self->field_27103_i = 1;

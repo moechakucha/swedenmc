@@ -77,8 +77,60 @@ BiomeGenBase **WorldChunkManager_func_4069_a(WorldChunkManager *self, int x, int
     return self->vtable->func_4069_a(self, x, z, sizeX, sizeZ);
 }
 
+static int biome_slot(int cx, int cz) {
+    return (int)(((unsigned int)cx * 31u + (unsigned int)cz) & 255u);
+}
+
+static void biome_noise_at(WorldChunkManager *self, int x, int z, double *outTemp,
+                           double *outHumid) {
+    double temp_noise = 0.0, hum_noise = 0.0, field_c = 0.0;
+
+    NoiseGeneratorOctaves2_func_4112_a(&self->field_4194_e, &temp_noise, (double)x, (double)z, 1, 1,
+                                       (double)0.025f, (double)0.025f, 0.25);
+    NoiseGeneratorOctaves2_func_4112_a(&self->field_4193_f, &hum_noise, (double)x, (double)z, 1, 1,
+                                       (double)0.05f, (double)0.05f, 1.0 / 3.0);
+    NoiseGeneratorOctaves2_func_4112_a(&self->field_4192_g, &field_c, (double)x, (double)z, 1, 1,
+                                       0.25, 0.25, 0.5882352941176471);
+
+    double var9 = field_c * 1.1 + 0.5;
+    double var11 = 0.01;
+    double var13 = 1.0 - var11;
+    double temperature = (temp_noise * 0.15 + 0.7) * var13 + var9 * var11;
+    var11 = 0.002;
+    var13 = 1.0 - var11;
+    double humidity = (hum_noise * 0.15 + 0.5) * var13 + var9 * var11;
+    temperature = 1.0 - (1.0 - temperature) * (1.0 - temperature);
+    if (temperature < 0.0)
+        temperature = 0.0;
+    if (humidity < 0.0)
+        humidity = 0.0;
+    if (temperature > 1.0)
+        temperature = 1.0;
+    if (humidity > 1.0)
+        humidity = 1.0;
+
+    *outTemp = temperature;
+    *outHumid = humidity;
+}
+
+static void biome_cached(WorldChunkManager *self, int cx, int cz, int *slot) {
+    int s = biome_slot(cx, cz);
+    *slot = s;
+    if (self->biomeCacheValid[s] && self->biomeCacheX[s] == cx && self->biomeCacheZ[s] == cz)
+        return;
+    biome_noise_at(self, (cx << 4) + 8, (cz << 4) + 8, &self->biomeCacheTemp[s],
+                   &self->biomeCacheHumid[s]);
+    self->biomeCacheX[s] = cx;
+    self->biomeCacheZ[s] = cz;
+    self->biomeCacheBiome[s] =
+        BiomeGenBase_getBiomeFromLookup(self->biomeCacheTemp[s], self->biomeCacheHumid[s]);
+    self->biomeCacheValid[s] = 1;
+}
+
 static BiomeGenBase *base_getBiomeGenAt(WorldChunkManager *self, int x, int z) {
-    return self->vtable->func_4069_a(self, x, z, 1, 1)[0];
+    int slot;
+    biome_cached(self, x >> 4, z >> 4, &slot);
+    return self->biomeCacheBiome[slot];
 }
 
 static BiomeGenBase **base_loadBiomeData(WorldChunkManager *self, BiomeGenBase **var1, int var2,
@@ -202,32 +254,8 @@ BiomeGenBase *WorldChunkManager_getBiomeGenAtChunkCoord(WorldChunkManager *self,
 
 void WorldChunkManager_getSingleBiomeData(WorldChunkManager *self, int x, int z,
                                           double *out_temperature, double *out_humidity) {
-    double temp_noise = 0.0, hum_noise = 0.0, field_c = 0.0;
-
-    NoiseGeneratorOctaves2_func_4112_a(&self->field_4194_e, &temp_noise, (double)x, (double)z, 1, 1,
-                                       (double)0.025f, (double)0.025f, 0.25);
-    NoiseGeneratorOctaves2_func_4112_a(&self->field_4193_f, &hum_noise, (double)x, (double)z, 1, 1,
-                                       (double)0.05f, (double)0.05f, 1.0 / 3.0);
-    NoiseGeneratorOctaves2_func_4112_a(&self->field_4192_g, &field_c, (double)x, (double)z, 1, 1,
-                                       0.25, 0.25, 0.5882352941176471);
-
-    double var9 = field_c * 1.1 + 0.5;
-    double var11 = 0.01;
-    double var13 = 1.0 - var11;
-    double temperature = (temp_noise * 0.15 + 0.7) * var13 + var9 * var11;
-    var11 = 0.002;
-    var13 = 1.0 - var11;
-    double humidity = (hum_noise * 0.15 + 0.5) * var13 + var9 * var11;
-    temperature = 1.0 - (1.0 - temperature) * (1.0 - temperature);
-    if (temperature < 0.0)
-        temperature = 0.0;
-    if (humidity < 0.0)
-        humidity = 0.0;
-    if (temperature > 1.0)
-        temperature = 1.0;
-    if (humidity > 1.0)
-        humidity = 1.0;
-
-    *out_temperature = temperature;
-    *out_humidity = humidity;
+    int slot;
+    biome_cached(self, x >> 4, z >> 4, &slot);
+    *out_temperature = self->biomeCacheTemp[slot];
+    *out_humidity = self->biomeCacheHumid[slot];
 }

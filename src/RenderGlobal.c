@@ -34,6 +34,7 @@
 #include "ImageBufferDownload.h"
 #include "ChunkMesher.h"
 #include <stdlib.h>
+#include <stdio.h>
 #include <time.h>
 #include <string.h>
 #include <math.h>
@@ -119,7 +120,9 @@ RenderGlobal *RenderGlobal_create(struct Minecraft *mc, RenderEngine *re) {
     self->renderEntitiesStartupCounter = 2;
 
     {
-#ifdef _WIN32
+#ifdef MC_MACOS9
+        long nproc = 1;
+#elif defined(_WIN32)
         SYSTEM_INFO si;
         GetSystemInfo(&si);
         long nproc = (long)si.dwNumberOfProcessors;
@@ -414,6 +417,59 @@ void RenderGlobal_loadRenderers(RenderGlobal *self) {
     self->renderEntitiesStartupCounter = 2;
 }
 
+#ifdef MC_MACOS9
+void RenderGlobal_premeshSpawn(RenderGlobal *self, EntityLiving *viewer, IProgressUpdate *progress) {
+    int total = 0;
+    int done = 0;
+    int nonempty = 0;
+    int step;
+    struct timespec start;
+    struct timespec end;
+    if (!self || !self->worldObj || !viewer || !self->worldRenderers)
+        return;
+    self->prevSortX = ((Entity *)viewer)->posX;
+    self->prevSortY = ((Entity *)viewer)->posY;
+    self->prevSortZ = ((Entity *)viewer)->posZ;
+    RenderGlobal_markRenderersForNewPosition(
+        self, MathHelper_floor_double(self->prevSortX), MathHelper_floor_double(self->prevSortY),
+        MathHelper_floor_double(self->prevSortZ));
+    _sortPlayer = viewer;
+    Arrays_sort((void **)self->sortedWorldRenderers, self->numRenderers, wrCompare);
+    _sortPlayer = NULL;
+    for (int i = 0; i < self->numRenderers; i++)
+        if (self->worldRenderers[i] && self->worldRenderers[i]->needsUpdate)
+            ++total;
+    step = total / 100;
+    if (step < 1)
+        step = 1;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    ChunkMesher_uploadedVerts = 0;
+    for (int i = 0; i < self->numRenderers; i++) {
+        WorldRenderer *wr = self->worldRenderers[i];
+        if (!wr || !wr->needsUpdate)
+            continue;
+        if (!wr->meshJobPending) {
+            ChunkMesher_submit(wr);
+            wr->needsUpdate = 0;
+        }
+        ChunkMesher_flush();
+        if (!wr->skipRenderPass[0] || !wr->skipRenderPass[1])
+            ++nonempty;
+        ++done;
+        if (progress && (done % step == 0 || done == total))
+            progress->setLoadingProgress(progress, done * 100 / total);
+    }
+    ChunkMesher_flush();
+    WRList_clear(&self->worldRenderersToUpdate);
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    fprintf(stderr, "[world] premesh %d chunks %d with blocks %ldms %ld verts\n", done, nonempty,
+            (long)((end.tv_sec - start.tv_sec) * 1000L +
+                   (end.tv_nsec - start.tv_nsec) / 1000000L),
+            ChunkMesher_uploadedVerts);
+    fflush(stderr);
+}
+#endif
+
 int RenderGlobal_updateRenderers(RenderGlobal *self, EntityLiving *viewer, int forceFrustum) {
 
     ChunkMesher_flush();
@@ -425,6 +481,11 @@ int RenderGlobal_updateRenderers(RenderGlobal *self, EntityLiving *viewer, int f
 
     int var8 = self->worldRenderersToUpdate.size;
     int var9 = 0;
+#ifdef MC_MACOS9
+    int meshBudget = 1;
+#else
+    int meshBudget = 0x7fffffff;
+#endif
 
     WorldRenderer **var7 =
         var8 > 0 ? (WorldRenderer **)malloc(var8 * sizeof(WorldRenderer *)) : NULL;
@@ -476,12 +537,12 @@ int RenderGlobal_updateRenderers(RenderGlobal *self, EntityLiving *viewer, int f
 
     for (int i = var9 - 1; i >= 0; --i) {
         WorldRenderer *wr = var7[i];
-        if (wr->meshJobPending) {
-
+        if (wr->meshJobPending || meshBudget <= 0) {
             WRList_add(&self->worldRenderersToUpdate, wr);
         } else {
             ChunkMesher_submit(wr);
             wr->needsUpdate = 0;
+            --meshBudget;
         }
     }
     free(var7);
@@ -495,11 +556,12 @@ int RenderGlobal_updateRenderers(RenderGlobal *self, EntityLiving *viewer, int f
                 var6[0] = NULL;
                 break;
             }
-            if (var22->meshJobPending) {
+            if (var22->meshJobPending || meshBudget <= 0) {
                 WRList_add(&self->worldRenderersToUpdate, var22);
             } else {
                 ChunkMesher_submit(var22);
                 var22->needsUpdate = 0;
+                --meshBudget;
                 ++var10_updated;
             }
         }
@@ -543,6 +605,11 @@ static int RenderGlobal_renderSortedRenderers(RenderGlobal *self, int from, int 
 
     WRList_clear(&self->glRenderLists);
     int var6 = 0;
+#ifdef MC_MACOS9
+    float fogMax2 =
+        (float)((256 >> self->mc->gameSettings->renderDistance) + 16) *
+        (float)((256 >> self->mc->gameSettings->renderDistance) + 16);
+#endif
 
     for (int var7 = from; var7 < to; ++var7) {
         WorldRenderer *wr = self->sortedWorldRenderers[var7];
@@ -559,6 +626,11 @@ static int RenderGlobal_renderSortedRenderers(RenderGlobal *self, int from, int 
         }
         if (!wr->skipRenderPass[pass] && wr->isInFrustum &&
             (!self->occlusionEnabled || wr->isVisible)) {
+#ifdef MC_MACOS9
+            if (WorldRenderer_distanceToEntitySquared(wr, (Entity *)self->mc->renderViewEntity) >
+                fogMax2)
+                continue;
+#endif
             RBuffer *var8 = WorldRenderer_getBufferForPass(wr, pass);
             if (var8 != NULL) {
                 WRList_add(&self->glRenderLists, wr);

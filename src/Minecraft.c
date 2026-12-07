@@ -34,6 +34,7 @@
 #include "LoadingScreenRenderer.h"
 #include "IProgressUpdate.h"
 #include "ChunkProviderLoadOrGenerate.h"
+#include "ChunkProvider.h"
 #include "EntityPlayer.h"
 #include "Teleporter.h"
 #include "WorldProvider.h"
@@ -93,6 +94,45 @@
 #endif
 #include <sys/time.h>
 #include "platform.h"
+
+#if defined(MC_MACOS9) && !defined(MAC9_CLANGD)
+void mac9_heap_mark(const char *tag);
+static struct timespec s_tickMark;
+static void tick_start(void) { clock_gettime(CLOCK_MONOTONIC, &s_tickMark); }
+static void tick_mark(const char *tag) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    long ms = (long)(now.tv_sec - s_tickMark.tv_sec) * 1000L +
+              (long)(now.tv_nsec - s_tickMark.tv_nsec) / 1000000L;
+    if (ms >= 100)
+        fprintf(stderr, "[tick] %s %ldms\n", tag, ms);
+    s_tickMark = now;
+}
+#else
+#define tick_start() ((void)0)
+#define tick_mark(t) ((void)0)
+#endif
+
+#if defined(MC_MACOS9) && !defined(MAC9_CLANGD)
+#include <Memory.h>
+#include <Gestalt.h>
+static long s_heapMark;
+void mac9_heap_mark(const char *tag) {
+    long now = (long)FreeMem() / 1024L;
+    long d = now - s_heapMark;
+    if (d > 512 || d < -512)
+        fprintf(stderr, "[heap] %s %+ldK free=%ldK\n", tag, d, now);
+    s_heapMark = now;
+}
+void mac9_heap_start(void) { s_heapMark = (long)FreeMem() / 1024L; }
+static void mac9_log_memory(const char *tag) {
+    long ram = 0;
+    Gestalt(gestaltLogicalRAMSize, &ram);
+    fprintf(stderr, "[mem] %s ram=%ldK free=%ldK max=%ldK\n", tag, ram / 1024L,
+            (long)FreeMem() / 1024L, (long)MaxMem((Size *)0) / 1024L);
+    fflush(stderr);
+}
+#endif
 
 static void Minecraft_convertMapFormat(Minecraft *self, const char *var1, const char *var2);
 static void Minecraft_func_6255_d(Minecraft *self, const char *var1);
@@ -573,9 +613,17 @@ void Minecraft_startGame(Minecraft *self) {
             return;
         }
 
+#ifdef MC_MACOS9
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 1);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
+        glfwWindowHint(GLFW_DOUBLEBUFFER, GLFW_TRUE);
+        glfwWindowHint(GLFW_DEPTH_BITS, 16);
+        glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
+#else
         glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 2);
         glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 1);
         glfwWindowHint(GLFW_DOUBLEBUFFER, GLFW_TRUE);
+#endif
 
         GLFWmonitor *monitor = self->isFullScreen ? glfwGetPrimaryMonitor() : NULL;
         s_window = glfwCreateWindow(self->displayWidth, self->displayHeight, "Minecraft Beta 1.7.3",
@@ -700,7 +748,11 @@ void Minecraft_startGame(Minecraft *self) {
         Minecraft_displayGuiScreen(self, (struct GuiScreen *)GuiMainMenu_create());
     }
 
+#ifdef MC_MACOS9
+    Timer_init(&self->timer, 10);
+#else
     Timer_init(&self->timer, 20);
+#endif
 
     self->prevFrameTime = -1LL;
 
@@ -736,6 +788,12 @@ void Minecraft_changeWorld(Minecraft *self, World *world, const char *loadingMes
 
     if (self->entityRenderer)
         ((EntityRenderer *)self->entityRenderer)->itemRenderer.itemToRender = NULL;
+#ifdef MC_MACOS9
+    if (self->entityRenderer) {
+        ((EntityRenderer *)self->entityRenderer)->fogColor1 = 1.0f;
+        ((EntityRenderer *)self->entityRenderer)->fogColor2 = 1.0f;
+    }
+#endif
 
     if (world != NULL) {
         PlayerController_func_717_a(self->playerController, world);
@@ -750,7 +808,9 @@ void Minecraft_changeWorld(Minecraft *self, World *world, const char *loadingMes
         }
 
         if (!world->multiplayerWorld) {
+#ifndef MC_MACOS9
             Minecraft_func_6255_d(self, loadingMessage);
+#endif
         }
 
         if (self->thePlayer == NULL) {
@@ -782,6 +842,17 @@ void Minecraft_changeWorld(Minecraft *self, World *world, const char *loadingMes
             World_saveWorldIndirectly(world, (IProgressUpdate *)self->loadingScreen);
         }
         self->renderViewEntity = (EntityLiving *)self->thePlayer;
+#ifdef MC_MACOS9
+        if (!world->multiplayerWorld) {
+            Minecraft_func_6255_d(self, loadingMessage);
+            if (self->renderGlobal && self->loadingScreen) {
+                LoadingScreenRenderer_displayLoadingString(self->loadingScreen, "Building terrain");
+                RenderGlobal_premeshSpawn((RenderGlobal *)self->renderGlobal,
+                                          (EntityLiving *)self->thePlayer,
+                                          (IProgressUpdate *)self->loadingScreen);
+            }
+        }
+#endif
     } else {
         self->thePlayer = NULL;
         self->renderViewEntity = NULL;
@@ -949,6 +1020,7 @@ static void Minecraft_clickMiddleMouseButton(Minecraft *self) {
 static void Minecraft_func_28001_B(Minecraft *self) { (void)self; }
 
 void Minecraft_runTick(Minecraft *self) {
+    tick_start();
     Entity_flush_destroy_queue();
 
     if (self->renderGlobal)
@@ -976,16 +1048,33 @@ void Minecraft_runTick(Minecraft *self) {
             int var4 = MathHelper_floor_float((float)((int)((Entity *)self->thePlayer)->posZ)) >> 4;
             ChunkProviderLoadOrGenerate_setCurrentChunkOver(var2, var3, var4);
         }
+#ifdef MC_MACOS9
+        else if (var1 != NULL && var1->vtable == ChunkProvider_getVtable() && self->gameSettings) {
+            int var3 = MathHelper_floor_float((float)((int)((Entity *)self->thePlayer)->posX)) >> 4;
+            int var4 = MathHelper_floor_float((float)((int)((Entity *)self->thePlayer)->posZ)) >> 4;
+            int rd = self->gameSettings->renderDistance;
+            if (rd < 0)
+                rd = 0;
+            if (rd > 3)
+                rd = 3;
+            ChunkProvider_loadArea((ChunkProvider *)var1, var3, var4, 3);
+            ChunkProvider_queueUnloadFar((ChunkProvider *)var1, var3, var4, 5 + (3 - rd) * 4);
+        }
+#endif
     }
+    tick_mark("chunk");
 
     if (!self->isGamePaused && self->theWorld != NULL && self->playerController)
         PlayerController_updateController(self->playerController);
+tick_mark("ctrl");
 
     if (self->renderEngine)
         R_bindTexture(RenderEngine_getTexture(self->renderEngine, "/terrain.png"));
 
+#ifndef MC_MACOS9
     if (!self->isGamePaused && self->renderEngine)
         RenderEngine_updateDynamicTextures(self->renderEngine);
+#endif
 
     if (self->currentScreen == NULL && self->thePlayer != NULL) {
         if (((EntityLiving *)self->thePlayer)->health <= 0) {
@@ -1188,6 +1277,7 @@ void Minecraft_runTick(Minecraft *self) {
         Minecraft_func_6254_a(
             self, 0, self->currentScreen == NULL && s_mouse_left_held && self->inGameHasFocus);
     }
+    tick_mark("input");
 
     if (self->theWorld != NULL) {
 
@@ -1209,18 +1299,21 @@ void Minecraft_runTick(Minecraft *self) {
 
         if (!self->isGamePaused && self->renderGlobal)
             RenderGlobal_updateClouds(self->renderGlobal);
+        tick_mark("ript");
 
         if (!self->isGamePaused) {
             if (self->theWorld->field_27172_i > 0)
                 --self->theWorld->field_27172_i;
             World_updateEntities(self->theWorld);
         }
+        tick_mark("ent");
 
         if (!self->isGamePaused || Minecraft_isMultiplayerWorld(self)) {
             World_setAllowedMobSpawns(self->theWorld,
                                       self->gameSettings && self->gameSettings->difficulty > 0, 1);
             self->theWorld->vtable->tick(self->theWorld);
         }
+        tick_mark("world");
 
         if (!self->isGamePaused && self->thePlayer != NULL) {
             Entity *pe = (Entity *)self->thePlayer;
@@ -1231,6 +1324,7 @@ void Minecraft_runTick(Minecraft *self) {
 
         if (!self->isGamePaused && self->effectRenderer)
             EffectRenderer_updateEffects((EffectRenderer *)self->effectRenderer);
+        tick_mark("fx");
     }
 
     {
@@ -1367,6 +1461,8 @@ void Minecraft_runGameLoop(Minecraft *self) {
     AxisAlignedBB_clearBoundingBoxPool();
     Vec3D_initialize();
 
+    glfwPollEvents();
+
     if (glfwWindowShouldClose(s_window))
         Minecraft_shutdown(self);
 
@@ -1380,6 +1476,11 @@ void Minecraft_runGameLoop(Minecraft *self) {
 
     struct timespec ts_tick_start;
     clock_gettime(CLOCK_MONOTONIC, &ts_tick_start);
+#ifdef MC_MACOS9
+#ifndef MAC9_CLANGD
+    mac9_heap_start();
+#endif
+#endif
 
     for (int i = 0; i < self->timer.elapsedTicks; i++) {
         self->ticksRan++;
@@ -1390,6 +1491,11 @@ void Minecraft_runGameLoop(Minecraft *self) {
     clock_gettime(CLOCK_MONOTONIC, &ts_tick_end);
     long long var24 = ((long long)ts_tick_end.tv_sec * 1000000000LL + ts_tick_end.tv_nsec) -
                       ((long long)ts_tick_start.tv_sec * 1000000000LL + ts_tick_start.tv_nsec);
+#ifdef MC_MACOS9
+#ifndef MAC9_CLANGD
+    mac9_heap_mark("tick");
+#endif
+#endif
 
     Minecraft_checkGLError("Pre render");
 
@@ -1403,12 +1509,38 @@ void Minecraft_runGameLoop(Minecraft *self) {
 
     R_enable(R_TEXTURE_2D);
 
+#ifdef MC_MACOS9
+    struct timespec lit0;
+    struct timespec lit1;
+    clock_gettime(CLOCK_MONOTONIC, &lit0);
+#endif
     if (self->theWorld != NULL)
         World_updatingLighting(self->theWorld);
+#ifdef MC_MACOS9
+    clock_gettime(CLOCK_MONOTONIC, &lit1);
+    {
+        long long litMs = (long long)(lit1.tv_sec - lit0.tv_sec) * 1000LL +
+                          (long long)(lit1.tv_nsec - lit0.tv_nsec) / 1000000LL;
+        if (litMs > 100LL)
+            fprintf(stderr, "[lit] %ldms\n", (long)litMs);
+    }
+#ifndef MAC9_CLANGD
+    mac9_heap_mark("lit");
+#endif
+#endif
 
-    R_endFrame();
-    R_beginFrame();
-    glfwPollEvents();
+#ifdef MC_MACOS9
+    {
+        static int64_t s_lastFx;
+        struct timespec fxnow;
+        clock_gettime(CLOCK_MONOTONIC, &fxnow);
+        int64_t nowms = (int64_t)fxnow.tv_sec * 1000LL + fxnow.tv_nsec / 1000000LL;
+        if (self->theWorld != NULL && self->renderEngine && nowms - s_lastFx >= 100LL) {
+            s_lastFx = nowms;
+            RenderEngine_updateDynamicTextures(self->renderEngine);
+        }
+    }
+#endif
 
     if (self->thePlayer != NULL && self->gameSettings &&
         Entity_isEntityInsideOpaqueBlock((Entity *)self->thePlayer))
@@ -1421,6 +1553,26 @@ void Minecraft_runGameLoop(Minecraft *self) {
             EntityRenderer_updateCameraAndRender((EntityRenderer *)self->entityRenderer,
                                                  self->timer.renderPartialTicks);
     }
+#ifdef MC_MACOS9
+#ifndef MAC9_CLANGD
+    mac9_heap_mark("render");
+#endif
+#endif
+
+#ifdef MC_MACOS9
+    {
+        struct timespec ts_render_end;
+        long long tickMs;
+        long long renderMs;
+        clock_gettime(CLOCK_MONOTONIC, &ts_render_end);
+        tickMs = var24 / 1000000LL;
+        renderMs = (long long)(ts_render_end.tv_sec - ts_tick_end.tv_sec) * 1000LL +
+                   (long long)(ts_render_end.tv_nsec - ts_tick_end.tv_nsec) / 1000000LL;
+        if (tickMs + renderMs > 1000LL)
+            fprintf(stderr, "[frame] tick=%ldms render=%ldms free=%ldK\n", (long)tickMs,
+                    (long)renderMs, (long)FreeMem() / 1024L);
+    }
+#endif
 
     if (s_window && !glfwGetWindowAttrib(s_window, GLFW_FOCUSED)) {
         if (self->isFullScreen)
@@ -1442,6 +1594,27 @@ void Minecraft_runGameLoop(Minecraft *self) {
 
     Minecraft_checkGLError("Post render");
 
+#ifdef MC_MACOS9
+    {
+        struct timespec ts_swap0;
+        struct timespec ts_swap1;
+        clock_gettime(CLOCK_MONOTONIC, &ts_swap0);
+        R_endFrame();
+        R_beginFrame();
+        clock_gettime(CLOCK_MONOTONIC, &ts_swap1);
+        long long swapMs = (long long)(ts_swap1.tv_sec - ts_swap0.tv_sec) * 1000LL +
+                           (long long)(ts_swap1.tv_nsec - ts_swap0.tv_nsec) / 1000000LL;
+        if (swapMs > 100LL)
+            fprintf(stderr, "[swap] %ldms\n", (long)swapMs);
+    }
+#ifndef MAC9_CLANGD
+    mac9_heap_mark("swap");
+#endif
+#else
+    R_endFrame();
+    R_beginFrame();
+#endif
+
     self->frameCounter++;
 
     self->isGamePaused = !Minecraft_isMultiplayerWorld(self) && self->currentScreen != NULL &&
@@ -1451,6 +1624,35 @@ void Minecraft_runGameLoop(Minecraft *self) {
     long long now = (long long)tv.tv_sec * 1000LL + (long long)tv.tv_usec / 1000LL;
     if (self->debugLastSync == 0)
         self->debugLastSync = now;
+#ifdef MC_MACOS9
+    static long long s_tickAccumNs = 0;
+    static int s_tickFrames = 0;
+    static long long s_lastTicksRan = 0;
+    s_tickAccumNs += var24;
+    ++s_tickFrames;
+    if (now >= self->debugLastSync + 1000LL) {
+        int tps = (int)(self->ticksRan - s_lastTicksRan);
+        s_lastTicksRan = self->ticksRan;
+        snprintf(self->debug, sizeof(self->debug), "%d fps, %d chunk updates", self->frameCounter,
+                 WorldRenderer_chunksUpdated);
+        {
+            IChunkProvider *cp = self->theWorld ? World_getIChunkProvider(self->theWorld) : NULL;
+            int ent = self->theWorld ? self->theWorld->numEntities : 0;
+            int tile = self->theWorld ? self->theWorld->numLoadedTileEntities : 0;
+            fprintf(stderr, "[perf] fps=%d tps=%d chunks=%d tickavg=%ldms ent=%d tile=%d pt=%d %s\n",
+                    self->frameCounter, tps, WorldRenderer_chunksUpdated,
+                    s_tickFrames ? (long)(s_tickAccumNs / s_tickFrames / 1000000LL) : 0L, ent,
+                    tile, self->theWorld ? self->theWorld->numPendingTicks : 0,
+                    cp ? IChunkProvider_makeString(cp) : "-");
+        }
+        mac9_log_memory("run");
+        s_tickAccumNs = 0;
+        s_tickFrames = 0;
+        WorldRenderer_chunksUpdated = 0;
+        self->frameCounter = 0;
+        self->debugLastSync = now;
+    }
+#else
     while (now >= self->debugLastSync + 1000LL) {
         snprintf(self->debug, sizeof(self->debug), "%d fps, %d chunk updates", self->frameCounter,
                  WorldRenderer_chunksUpdated);
@@ -1458,6 +1660,7 @@ void Minecraft_runGameLoop(Minecraft *self) {
         self->frameCounter = 0;
         self->debugLastSync += 1000LL;
     }
+#endif
 }
 
 #ifdef __EMSCRIPTEN__
@@ -1841,7 +2044,11 @@ static void Minecraft_convertMapFormat(Minecraft *self, const char *var1, const 
 static void Minecraft_func_6255_d(Minecraft *self, const char *var1) {
     LoadingScreenRenderer_printText(self->loadingScreen, var1);
     LoadingScreenRenderer_displayLoadingString(self->loadingScreen, "Building terrain");
+#ifdef MC_MACOS9
+    short var2 = 48;
+#else
     short var2 = 128;
+#endif
     int var3 = 0;
     int var4 = var2 * 2 / 16 + 1;
     var4 *= var4;
@@ -1855,16 +2062,39 @@ static void Minecraft_func_6255_d(Minecraft *self, const char *var1) {
         ChunkProviderLoadOrGenerate *var7 = (ChunkProviderLoadOrGenerate *)var5;
         ChunkProviderLoadOrGenerate_setCurrentChunkOver(var7, var6.x >> 4, var6.z >> 4);
     }
+#ifdef MC_MACOS9
+    struct timespec pregen_start;
+    struct timespec pregen_end;
+    int solid = 0;
+    int center = -1;
+    clock_gettime(CLOCK_MONOTONIC, &pregen_start);
+#endif
     for (int var10 = -var2; var10 <= var2; var10 += 16) {
         for (int var8 = -var2; var8 <= var2; var8 += 16) {
             LoadingScreenRenderer_setLoadingProgress(self->loadingScreen, var3++ * 100 / var4);
-            World_getBlockId(self->theWorld, var6.x + var10, 64, var6.z + var8);
+            int id = World_getBlockId(self->theWorld, var6.x + var10, 64, var6.z + var8);
+#ifdef MC_MACOS9
+            if (id != 0)
+                ++solid;
+            if (var10 == 0 && var8 == 0)
+                center = id;
+#endif
+            (void)id;
             while (World_updatingLighting(self->theWorld)) {
                 glfwPollEvents();
             }
+            glfwPollEvents();
         }
     }
     LoadingScreenRenderer_displayLoadingString(self->loadingScreen, "Simulating world for a bit");
+#ifdef MC_MACOS9
+    clock_gettime(CLOCK_MONOTONIC, &pregen_end);
+    fprintf(stderr, "[world] pregen x=%d z=%d ms=%ld\n", var6.x, var6.z,
+            (long)((pregen_end.tv_sec - pregen_start.tv_sec) * 1000L +
+                   (pregen_end.tv_nsec - pregen_start.tv_nsec) / 1000000L));
+    fprintf(stderr, "[world] sample solid=%d/%d center=%d\n", solid, var4, center);
+    fflush(stderr);
+#endif
     int var9 = 1;
     (void)var9;
     World_func_656_j(self->theWorld);
@@ -1914,7 +2144,12 @@ const char *Minecraft_getAppDir(const char *var0) {
     if (var1 == NULL)
         var1 = ".";
 
-#if defined(__APPLE__)
+#if defined(MC_MACOS9)
+    (void)var0;
+    (void)var1;
+    (void)buf;
+    return ".";
+#elif defined(__APPLE__)
     snprintf(buf, sizeof(buf), "%s/Library/Application Support/%s", var1, var0);
 #elif defined(_WIN32)
     const char *var3 = getenv("APPDATA");

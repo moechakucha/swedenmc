@@ -45,14 +45,26 @@ void GameSettings_init(GameSettings *self, struct Minecraft *mc, const char *opt
     else
         snprintf(self->optionsFile, sizeof(self->optionsFile), "options.txt");
 
+#ifdef MC_MACOS9
+    self->musicVolume = 0.0f;
+    self->soundVolume = 0.0f;
+#else
     self->musicVolume = 1.0f;
     self->soundVolume = 1.0f;
+#endif
     self->mouseSensitivity = 0.5f;
+#ifdef MC_MACOS9
+    self->renderDistance = 3;
+    self->fancyGraphics = 0;
+    self->ambientOcclusion = 0;
+    self->limitFramerate = 2;
+#else
     self->renderDistance = 0;
-    self->viewBobbing = 1;
     self->fancyGraphics = 1;
     self->ambientOcclusion = 1;
     self->limitFramerate = 1;
+#endif
+    self->viewBobbing = 1;
     self->difficulty = 2;
     self->field_22272_F = 1.0f;
     self->field_22271_G = 1.0f;
@@ -146,6 +158,13 @@ void GameSettings_loadOptions(GameSettings *self) {
         }
     }
     fclose(f);
+#ifdef MC_MACOS9
+    self->limitFramerate = 2;
+    self->renderDistance = 3;
+    self->fancyGraphics = 0;
+    self->ambientOcclusion = 0;
+    self->anaglyph = 0;
+#endif
 }
 
 void GameSettings_saveOptions(GameSettings *self) {

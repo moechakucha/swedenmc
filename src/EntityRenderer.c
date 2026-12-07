@@ -28,6 +28,28 @@
 #include <string.h>
 #include <math.h>
 #include <time.h>
+
+#if defined(MC_MACOS9) && !defined(MAC9_CLANGD)
+#include <stdio.h>
+void mac9_heap_mark(const char *tag);
+static struct timespec s_rwMark;
+static void rw_mark(const char *tag) {
+    struct timespec n;
+    clock_gettime(CLOCK_MONOTONIC, &n);
+    long ms = (long)(n.tv_sec - s_rwMark.tv_sec) * 1000L +
+              (long)(n.tv_nsec - s_rwMark.tv_nsec) / 1000000L;
+    if (ms >= 50)
+        fprintf(stderr, "[rw] %s %ldms\n", tag, ms);
+    s_rwMark = n;
+    mac9_heap_mark(tag);
+}
+static void rw_start(void) { clock_gettime(CLOCK_MONOTONIC, &s_rwMark); }
+#define HEAP(tag) rw_mark(tag)
+#define RW_START() rw_start()
+#else
+#define HEAP(tag) ((void)0)
+#define RW_START() ((void)0)
+#endif
 #include <GLFW/glfw3.h>
 
 int EntityRenderer_field_28135_a = 0;
@@ -62,6 +84,8 @@ static void mc_gluPerspective(float fovY, float aspect, float zNear, float zFar)
 EntityRenderer *EntityRenderer_create(Minecraft *mc) {
     EntityRenderer *self = (EntityRenderer *)calloc(1, sizeof(EntityRenderer));
     self->mc = mc;
+    self->fogColor1 = 1.0f;
+    self->fogColor2 = 1.0f;
     ItemRenderer_init(&self->itemRenderer, mc);
     self->field_22228_r = 4.0f;
     self->field_22227_s = 4.0f;
@@ -292,6 +316,7 @@ void EntityRenderer_renderWorld(EntityRenderer *self, float partialTick, int64_t
     Minecraft *mc = self->mc;
     RenderGlobal *var5 = mc->renderGlobal;
 
+    RW_START();
     R_enable(R_CULL_FACE);
     R_enable(R_DEPTH_TEST);
 
@@ -329,6 +354,7 @@ void EntityRenderer_renderWorld(EntityRenderer *self, float partialTick, int64_t
         R_viewport(0, 0, mc->displayWidth, mc->displayHeight);
         EntityRenderer_updateFogColor(self, partialTick);
         R_clear(R_DEPTH_BUFFER_BIT | R_COLOR_BUFFER_BIT);
+        HEAP("rw_clear");
         R_enable(R_CULL_FACE);
         EntityRenderer_setupCameraTransform(self, partialTick, var18);
 
@@ -350,11 +376,16 @@ void EntityRenderer_renderWorld(EntityRenderer *self, float partialTick, int64_t
         RenderGlobal_clipRenderersByFrustrum(var5, (ICamera *)&var19, partialTick);
 
         if (var18 == 0) {
+#ifdef MC_MACOS9
+            (void)targetTimeNs;
+            RenderGlobal_updateRenderers(var5, var4, 0);
+#else
             while (!RenderGlobal_updateRenderers(var5, var4, 0) && targetTimeNs != 0LL) {
                 int64_t var20 = targetTimeNs - nanos_now();
                 if (var20 < 0LL || var20 > 1000000000LL)
                     break;
             }
+#endif
         }
 
         EntityRenderer_setupFog(self, 0, partialTick);
@@ -362,6 +393,7 @@ void EntityRenderer_renderWorld(EntityRenderer *self, float partialTick, int64_t
         R_bindTexture(RenderEngine_getTexture(mc->renderEngine, "/terrain.png"));
         RenderHelper_disableStandardItemLighting();
         RenderGlobal_sortAndRender(var5, var4, 0, (double)partialTick);
+        HEAP("rw_opaque");
 
         R_shadeModel(R_FLAT);
         RenderHelper_enableStandardItemLighting();
@@ -377,6 +409,7 @@ void EntityRenderer_renderWorld(EntityRenderer *self, float partialTick, int64_t
                     vee->prevPosZ + (vee->posZ - vee->prevPosZ) * (double)partialTick);
             RenderGlobal_renderEntities(var5, var4pos, (ICamera *)&var19, partialTick);
         }
+        HEAP("rw_ent");
 
         EffectRenderer_func_1187_b(mc->effectRenderer, (Entity *)var4, partialTick);
 
@@ -384,6 +417,7 @@ void EntityRenderer_renderWorld(EntityRenderer *self, float partialTick, int64_t
         EntityRenderer_setupFog(self, 0, partialTick);
 
         EffectRenderer_renderParticles(mc->effectRenderer, (Entity *)var4, partialTick);
+        HEAP("rw_fx");
 
         if (mc->objectMouseOver != NULL && Entity_isInsideOfMaterial(vee, Material_water) &&
             vee->isPlayer) {
@@ -443,17 +477,20 @@ void EntityRenderer_renderWorld(EntityRenderer *self, float partialTick, int64_t
 
         EntityRenderer_renderRainSnow(self, partialTick);
         R_disable(R_FOG);
+        HEAP("rw_alpha");
 
         EntityRenderer_setupFog(self, 0, partialTick);
         R_enable(R_FOG);
         RenderGlobal_renderClouds(var5, partialTick);
         R_disable(R_FOG);
         EntityRenderer_setupFog(self, 1, partialTick);
+        HEAP("rw_clouds");
 
         if (self->cameraZoom == 1.0) {
             R_clear(R_DEPTH_BUFFER_BIT);
             EntityRenderer_func_4135_b(self, partialTick, var18);
         }
+        HEAP("rw_hand");
 
         if (!mc->gameSettings->anaglyph)
             return;

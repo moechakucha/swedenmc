@@ -274,11 +274,14 @@ static int cp_unload100OldestChunks(IChunkProvider *iself) {
             break;
         int var2 = cp_set_pop(self);
         Chunk *var3 = cp_map_get(self, var2);
+        if (var3 == NULL || var3 == self->field_28064_b)
+            continue;
         Chunk_onChunkUnload(var3);
         func_28062_b(self, var3);
         func_28063_a(self, var3);
         cp_map_remove(self, var2);
         cp_list_remove(self, var3);
+        Chunk_destroy(var3);
     }
 
     if (self->chunkLoader != NULL) {
@@ -301,7 +304,7 @@ static const char *cp_makeString(IChunkProvider *iself) {
     return buf;
 }
 
-static const IChunkProviderVtable ChunkProvider_vtable = {
+static const IChunkProviderVtable ChunkProvider_vtable_internal = {
     .chunkExists = cp_chunkExists,
     .provideChunk = cp_provideChunk,
     .prepareChunk = cp_prepareChunk,
@@ -312,9 +315,11 @@ static const IChunkProviderVtable ChunkProvider_vtable = {
     .makeString = cp_makeString,
 };
 
+const IChunkProviderVtable *ChunkProvider_getVtable(void) { return &ChunkProvider_vtable_internal; }
+
 ChunkProvider *ChunkProvider_create(World *var1, IChunkLoader *var2, IChunkProvider *var3) {
     ChunkProvider *self = (ChunkProvider *)calloc(1, sizeof(ChunkProvider));
-    self->base.vtable = &ChunkProvider_vtable;
+    self->base.vtable = &ChunkProvider_vtable_internal;
 
     self->field_28064_b = EmptyChunk_create(var1, 0, 0);
     self->field_28066_g = var1;
@@ -323,6 +328,66 @@ ChunkProvider *ChunkProvider_create(World *var1, IChunkLoader *var2, IChunkProvi
     self->chunkMapCap = 256;
     self->chunkMap = (ChunkMapSlot *)calloc(self->chunkMapCap, sizeof(ChunkMapSlot));
     return self;
+}
+
+void ChunkProvider_loadArea(ChunkProvider *self, int cx, int cz, int radius) {
+    int side;
+    if (radius < 0)
+        radius = 0;
+    if (radius > 3)
+        radius = 3;
+    side = radius * 2 + 1;
+    if (!self->loadDoneValid || cx != self->loadedAreaX || cz != self->loadedAreaZ) {
+        memset(self->loadDone, 0, sizeof(self->loadDone));
+        self->loadedAreaX = cx;
+        self->loadedAreaZ = cz;
+        self->loadDoneValid = 1;
+    }
+    for (int k = 0; k < 2; k++) {
+        int best = -1;
+        int bestD = 0x7fffffff;
+        for (int i = 0; i < side * side; i++) {
+            int dx, dz, d;
+            if (self->loadDone[i])
+                continue;
+            dx = i % side - radius;
+            dz = i / side - radius;
+            d = dx * dx + dz * dz;
+            if (d < bestD) {
+                bestD = d;
+                best = i;
+            }
+        }
+        if (best < 0)
+            return;
+        self->loadDone[best] = 1;
+        cp_prepareChunk(&self->base, cx + best % side - radius, cz + best / side - radius);
+    }
+}
+
+void ChunkProvider_queueUnloadFar(ChunkProvider *self, int cx, int cz, int radius) {
+    self->droppedChunksCount = 0;
+    for (int i = 0; i < self->chunkMapCap; i++) {
+        Chunk *c;
+        if (!self->chunkMap[i].occupied)
+            continue;
+        c = self->chunkMap[i].chunk;
+        if (!c || c == self->field_28064_b)
+            continue;
+        if (c->xPosition < cx - radius || c->xPosition > cx + radius ||
+            c->zPosition < cz - radius || c->zPosition > cz + radius) {
+            if (self->droppedChunksCount >= self->droppedChunksCap) {
+                int nc = self->droppedChunksCap ? self->droppedChunksCap * 2 : 256;
+                int *tmp =
+                    (int *)realloc(self->droppedChunksSet, (size_t)nc * sizeof(int));
+                if (!tmp)
+                    break;
+                self->droppedChunksSet = tmp;
+                self->droppedChunksCap = nc;
+            }
+            self->droppedChunksSet[self->droppedChunksCount++] = self->chunkMap[i].key;
+        }
+    }
 }
 
 void ChunkProvider_destroy(ChunkProvider *self) {

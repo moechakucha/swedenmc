@@ -60,7 +60,13 @@ void Timer_updateTimer(Timer *self) {
                 var13 * (double)self->timerSpeed * (double)self->ticksPerSecond);
     self->elapsedTicks = (int)self->elapsedPartialTicks;
     self->elapsedPartialTicks -= (float)self->elapsedTicks;
+#ifdef MC_MACOS9
+    /* cap catch up ticks */
+    if (self->elapsedTicks > 2)
+        self->elapsedTicks = 2;
+#else
     if (self->elapsedTicks > 10)
         self->elapsedTicks = 10;
+#endif
     self->renderPartialTicks = self->elapsedPartialTicks;
 }

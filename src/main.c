@@ -1,6 +1,10 @@
 #include "Minecraft.h"
 #include "CraftingManager.h"
 #include "Session.h"
+#include "Renderer.h"
+#if defined(MC_MACOS9) && !defined(MAC9_CLANGD)
+#include <SDL_main.h>
+#endif
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #include "Renderer.h"
@@ -19,7 +23,38 @@
 #include <string.h>
 #include <sys/time.h>
 
+#ifdef MC_MACOS9
+extern int mac9_gl_lists;
+extern int mac9_gl_fog;
+extern int mac9_gl_alpha;
+
+static void mac9_configure_launch(int *w, int *h) {
+    FILE *f = fopen("launch.cfg", "r");
+    char line[128];
+    if (!f)
+        return;
+    while (fgets(line, sizeof(line), f)) {
+        int v;
+        if (sscanf(line, "width %d", &v) == 1 && v >= 256 && v <= 1024)
+            *w = v;
+        else if (sscanf(line, "height %d", &v) == 1 && v >= 192 && v <= 768)
+            *h = v;
+        else if (sscanf(line, "lists %d", &v) == 1)
+            mac9_gl_lists = v;
+        else if (sscanf(line, "fog %d", &v) == 1)
+            mac9_gl_fog = v;
+        else if (sscanf(line, "alpha %d", &v) == 1)
+            mac9_gl_alpha = v;
+    }
+    fclose(f);
+}
+#endif
+
 int main(int argc, char **argv) {
+#ifdef MC_MACOS9
+    mc9_set_app_dir();
+    RendererGL_install();
+#endif
 #ifdef __linux__
 
     {
@@ -75,6 +110,7 @@ int main(int argc, char **argv) {
 
 #else
 
+#ifndef MC_MACOS9
     static char s_token[2048];
     static char s_assets_dir[1024];
     static char s_asset_index[1024];
@@ -100,8 +136,16 @@ int main(int argc, char **argv) {
         }
     }
 #endif
+#endif
 
+#ifdef MC_MACOS9
+    int winW = 640;
+    int winH = 480;
+    mac9_configure_launch(&winW, &winH);
+    Minecraft *mc = Minecraft_create(winW, winH, 0);
+#else
     Minecraft *mc = Minecraft_create(854, 480, 0);
+#endif
 
     mc->session = Session_create(var1, var2);
     strncpy(mc->session->uuid, s_uuid, sizeof(mc->session->uuid) - 1);

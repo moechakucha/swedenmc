@@ -176,11 +176,14 @@ DataStream RegionFile_getChunkDataInputStream(RegionFile *self, int x, int z) {
     if (version == 1) {
 
         z_stream strm;
+        int skip = 0;
+        if (compLen >= 10 && compBuf[0] == 0x1f && compBuf[1] == 0x8b && compBuf[2] == 8)
+            skip = 10 + (compBuf[3] & 4 ? 2 + (compBuf[10] | (compBuf[11] << 8)) : 0);
         memset(&strm, 0, sizeof(strm));
-        strm.next_in = compBuf;
-        strm.avail_in = (uInt)compLen;
+        strm.next_in = compBuf + skip;
+        strm.avail_in = (uInt)(compLen - skip);
 
-        if (inflateInit2(&strm, 15 + 16) != Z_OK) {
+        if (inflateInit2(&strm, -15) != Z_OK) {
             free(compBuf);
             ds.error = 1;
             return ds;

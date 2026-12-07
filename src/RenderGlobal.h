@@ -10,6 +10,7 @@
 #include "EntityPlayer.h"
 #include "MovingObjectPosition.h"
 #include "IWorldAccess.h"
+#include "IProgressUpdate.h"
 
 struct Minecraft;
 
@@ -81,6 +82,9 @@ RenderGlobal *RenderGlobal_create(struct Minecraft *mc, RenderEngine *re);
 void RenderGlobal_destroy(RenderGlobal *self);
 
 void RenderGlobal_changeWorld(RenderGlobal *self, World *world);
+#ifdef MC_MACOS9
+void RenderGlobal_premeshSpawn(RenderGlobal *self, EntityLiving *viewer, IProgressUpdate *progress);
+#endif
 void RenderGlobal_loadRenderers(RenderGlobal *self);
 
 int RenderGlobal_sortAndRender(RenderGlobal *self, EntityLiving *viewer, int pass,

@@ -61,7 +61,7 @@ void Tessellator_draw(Tessellator *self) {
             flags |= R_HAS_COLOR;
         if (self->hasNormals)
             flags |= R_HAS_NORMALS;
-        int mode = (self->drawMode == 7) ? R_TRIANGLES : self->drawMode;
+        int mode = (self->drawMode == 7) ? R_QUADS : self->drawMode;
         R_drawImmediate(self->rawBuffer, self->vertexCount, mode, flags);
     }
 
@@ -81,7 +81,7 @@ void Tessellator_uploadToBuffer(Tessellator *self, RBuffer *buf) {
         flags |= R_HAS_COLOR;
     if (self->hasNormals)
         flags |= R_HAS_NORMALS;
-    int mode = (self->drawMode == 7) ? R_TRIANGLES : self->drawMode;
+    int mode = (self->drawMode == 7) ? R_QUADS : self->drawMode;
     R_bufferUpload(buf, self->rawBuffer, self->vertexCount, mode, flags);
 
     reset(self);
@@ -114,8 +114,13 @@ void Tessellator_setColorRGBA(Tessellator *self, int r, int g, int b, int a) {
         a = 0;
     self->hasColor = 1;
 
+#ifdef MC_MACOS9
+    self->color = (int)(((unsigned int)r << 24) | ((unsigned int)g << 16) | ((unsigned int)b << 8) |
+                        (unsigned int)a);
+#else
     self->color = (int)(((unsigned int)a << 24) | ((unsigned int)b << 16) | ((unsigned int)g << 8) |
                         (unsigned int)r);
+#endif
 }
 
 void Tessellator_setColorOpaque(Tessellator *self, int r, int g, int b) {
@@ -150,8 +155,13 @@ void Tessellator_setNormal(Tessellator *self, float x, float y, float z) {
     signed char nx = (signed char)((int)(x * 127.0f));
     signed char ny = (signed char)((int)(y * 127.0f));
     signed char nz = (signed char)((int)(z * 127.0f));
+#ifdef MC_MACOS9
+    self->normal = (int)(((unsigned int)(int)nx << 24) | ((unsigned int)(int)ny << 16) |
+                         ((unsigned int)(int)nz << 8));
+#else
     self->normal =
         (int)((unsigned int)(int)nx | ((unsigned int)(int)ny << 8) | ((unsigned int)(int)nz << 16));
+#endif
 }
 
 void Tessellator_setTranslationD(Tessellator *self, double x, double y, double z) {
@@ -169,28 +179,6 @@ void Tessellator_setTranslationF(Tessellator *self, float x, float y, float z) {
 void Tessellator_addVertex(Tessellator *self, double x, double y, double z) {
     ensure_init();
     ++self->addedVertices;
-
-    if (self->drawMode == 7 && self->addedVertices % 4 == 0) {
-        for (int var7 = 0; var7 < 2; ++var7) {
-            int var8 = 8 * (3 - var7);
-            int src = self->rawBufferIndex - var8;
-            if (self->hasTexture) {
-                self->rawBuffer[self->rawBufferIndex + 3] = self->rawBuffer[src + 3];
-                self->rawBuffer[self->rawBufferIndex + 4] = self->rawBuffer[src + 4];
-            }
-            if (self->hasColor) {
-                self->rawBuffer[self->rawBufferIndex + 5] = self->rawBuffer[src + 5];
-            }
-            if (self->hasNormals) {
-                self->rawBuffer[self->rawBufferIndex + 6] = self->rawBuffer[src + 6];
-            }
-            self->rawBuffer[self->rawBufferIndex + 0] = self->rawBuffer[src + 0];
-            self->rawBuffer[self->rawBufferIndex + 1] = self->rawBuffer[src + 1];
-            self->rawBuffer[self->rawBufferIndex + 2] = self->rawBuffer[src + 2];
-            ++self->vertexCount;
-            self->rawBufferIndex += 8;
-        }
-    }
 
     if (self->hasTexture) {
         self->rawBuffer[self->rawBufferIndex + 3] = float_to_bits((float)self->textureU);

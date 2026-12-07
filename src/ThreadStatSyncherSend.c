@@ -21,6 +21,10 @@ ThreadStatSyncherSend *ThreadStatSyncherSend_create(StatsSyncher *var1, StatMap 
 }
 
 void ThreadStatSyncherSend_start(ThreadStatSyncherSend *self) {
+#ifdef MC_MACOS9
+    ThreadStatSyncherSend_run(self);
+#else
     pthread_create(&self->thread, NULL, ThreadStatSyncherSend_run, self);
     pthread_detach(self->thread);
+#endif
 }

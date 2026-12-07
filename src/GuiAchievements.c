@@ -345,7 +345,8 @@ void GuiAchievements_func_27109_b(GuiAchievements *self, int var1, int var2, flo
     GuiScreen_defaultVtable.drawScreen((GuiScreen *)self, var1, var2, var3);
     if (var27 != NULL) {
         const char *var31 = var27->base.statName;
-        const char *var32 = Achievement_getDescription(var27);
+        const char *var32 = Achievement_getDescriptionWithKey(
+            var27, self->base.mc ? self->base.mc->gameSettings : NULL);
         var17 = var1 + 12;
         var33 = var2 - 4;
         if (StatFileWriter_func_27181_b(self->field_27120_x, var27)) {

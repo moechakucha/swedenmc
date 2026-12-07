@@ -132,10 +132,15 @@ int SpawnerAnimals_performSpawning(World *var0, int var1, int var2) {
         EntityPlayer *var4 = var0->playerEntities[var3];
         int var5 = MathHelper_floor_double(var4->base.base.posX / 16.0);
         var6 = MathHelper_floor_double(var4->base.base.posZ / 16.0);
+#ifdef MC_MACOS9
+        int var7 = 4;
+#else
         int var7 = 8;
+#endif
         for (int var8 = -var7; var8 <= var7; var8++) {
             for (int var9 = -var7; var9 <= var7; var9++) {
-                eligible_add(var8 + var5, var9 + var6);
+                if (World_chunkExists(var0, var8 + var5, var9 + var6))
+                    eligible_add(var8 + var5, var9 + var6);
             }
         }
     }

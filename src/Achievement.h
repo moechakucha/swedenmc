@@ -44,6 +44,7 @@ Achievement *Achievement_registerAchievement(Achievement *self);
 int Achievement_func_25067_a(Achievement *self);
 
 const char *Achievement_getDescription(Achievement *self);
+const char *Achievement_getDescriptionWithKey(Achievement *self, void *gameSettings);
 
 Achievement *Achievement_setStatStringFormatter(Achievement *self, IStatStringFormat *var1);
 

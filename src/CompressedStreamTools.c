@@ -20,6 +20,32 @@ void CompressedStreamTools_func_1139_a(NBTTagCompound *tag, DataStream *out) {
     NBTBase_writeTag((NBTBase *)tag, out);
 }
 
+static int gzip_header_size(const uint8_t *buf, long len) {
+    int flg;
+    int off = 10;
+    if (len < 18 || buf[0] != 0x1f || buf[1] != 0x8b || buf[2] != 8)
+        return -1;
+    flg = buf[3];
+    if (flg & 4) {
+        if (off + 2 > (int)len)
+            return -1;
+        off += 2 + (buf[off] | (buf[off + 1] << 8));
+    }
+    if (flg & 8) {
+        while (off < (int)len && buf[off])
+            ++off;
+        ++off;
+    }
+    if (flg & 16) {
+        while (off < (int)len && buf[off])
+            ++off;
+        ++off;
+    }
+    if (flg & 2)
+        off += 2;
+    return (off <= (int)len) ? off : -1;
+}
+
 NBTTagCompound *CompressedStreamTools_func_1138_a(FILE *in) {
 
     fseek(in, 0, SEEK_END);
@@ -34,11 +60,17 @@ NBTTagCompound *CompressedStreamTools_func_1138_a(FILE *in) {
         return NULL;
     }
 
+    int hdr = gzip_header_size(compBuf, fileLen);
+    if (hdr < 0) {
+        free(compBuf);
+        return NULL;
+    }
+
     z_stream strm;
     memset(&strm, 0, sizeof(strm));
-    strm.next_in = compBuf;
-    strm.avail_in = (uInt)fileLen;
-    if (inflateInit2(&strm, 15 + 16) != Z_OK) {
+    strm.next_in = compBuf + hdr;
+    strm.avail_in = (uInt)(fileLen - hdr);
+    if (inflateInit2(&strm, -15) != Z_OK) {
         free(compBuf);
         return NULL;
     }
@@ -85,14 +117,34 @@ void CompressedStreamTools_writeGzippedCompoundToOutputStream(NBTTagCompound *ta
     strm.next_in = rawBuf;
     strm.avail_in = (uInt)ds.pos;
 
-    deflateInit2(&strm, Z_BEST_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY);
+    if (deflateInit2(&strm, Z_BEST_COMPRESSION, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+        free(rawBuf);
+        free(compBuf);
+        return;
+    }
     strm.next_out = compBuf;
     strm.avail_out = (uInt)compBound;
     deflate(&strm, Z_FINISH);
     uLong compLen = compBound - strm.avail_out;
     deflateEnd(&strm);
 
-    fwrite(compBuf, 1, (size_t)compLen, out);
+    {
+        static const uint8_t gzHead[10] = {0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0xff};
+        uint32_t crc = (uint32_t)crc32(0, rawBuf, (size_t)ds.pos);
+        uint32_t isize = (uint32_t)ds.pos;
+        uint8_t tail[8];
+        tail[0] = (uint8_t)(crc & 0xff);
+        tail[1] = (uint8_t)((crc >> 8) & 0xff);
+        tail[2] = (uint8_t)((crc >> 16) & 0xff);
+        tail[3] = (uint8_t)((crc >> 24) & 0xff);
+        tail[4] = (uint8_t)(isize & 0xff);
+        tail[5] = (uint8_t)((isize >> 8) & 0xff);
+        tail[6] = (uint8_t)((isize >> 16) & 0xff);
+        tail[7] = (uint8_t)((isize >> 24) & 0xff);
+        fwrite(gzHead, 1, sizeof(gzHead), out);
+        fwrite(compBuf, 1, (size_t)compLen, out);
+        fwrite(tail, 1, sizeof(tail), out);
+    }
 
     free(rawBuf);
     free(compBuf);

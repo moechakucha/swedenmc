@@ -1,6 +1,7 @@
 #include "Achievement.h"
 #include "AchievementList.h"
 #include "StatCollector.h"
+#include "GameSettings.h"
 #include "Block.h"
 #include "Item.h"
 #include <stdlib.h>
@@ -98,6 +99,36 @@ const char *Achievement_getDescription(Achievement *self) {
                                                                self->achievementDescription);
     }
     return self->achievementDescription;
+}
+
+const char *Achievement_getDescriptionWithKey(Achievement *self, void *gameSettings) {
+    static char out[256];
+    const char *desc = Achievement_getDescription(self);
+    const char *p;
+    int o = 0;
+
+    if (!desc || !strchr(desc, '%'))
+        return desc;
+    p = desc;
+    while (*p && o < (int)sizeof(out) - 1) {
+        if (p[0] == '%' && p[1] >= '0' && p[1] <= '9') {
+            const char *q = p + 1;
+            while (*q >= '0' && *q <= '9')
+                ++q;
+            if (*q == '$' && q[1] == 's') {
+                const char *key =
+                    gameSettings ? GameSettings_getOptionDisplayString((GameSettings *)gameSettings, 7)
+                                 : "E";
+                while (*key && o < (int)sizeof(out) - 1)
+                    out[o++] = *key++;
+                p = q + 2;
+                continue;
+            }
+        }
+        out[o++] = *p++;
+    }
+    out[o] = '\0';
+    return out;
 }
 
 Achievement *Achievement_setStatStringFormatter(Achievement *self, IStatStringFormat *var1) {

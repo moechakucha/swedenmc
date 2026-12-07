@@ -4,5 +4,8 @@
 bin/
 build/
 assets/
+.cache/
+__pycache__/
+*.pyc
 *.dSYM
 src/**/*.o

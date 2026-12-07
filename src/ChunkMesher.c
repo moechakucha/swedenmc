@@ -17,6 +17,8 @@
 #define JOB_RUNNING 1
 #define JOB_DONE 2
 
+long ChunkMesher_uploadedVerts = 0;
+
 typedef struct {
     int *rawBuffer;
     int rawBufferLen;
@@ -69,9 +71,11 @@ static void capture_pass(Tessellator *tess, MeshPassResult *res, int hasContent)
             flags |= R_HAS_TEXTURE;
         if (tess->hasColor)
             flags |= R_HAS_COLOR;
+#ifndef MC_MACOS9
         if (tess->hasNormals)
             flags |= R_HAS_NORMALS;
-        res->mode = (tess->drawMode == 7) ? R_TRIANGLES : tess->drawMode;
+#endif
+        res->mode = (tess->drawMode == 7) ? R_QUADS : tess->drawMode;
         res->flags = flags;
         res->vertexCount = tess->vertexCount;
         res->hasContent = hasContent;
@@ -250,6 +254,20 @@ void ChunkMesher_submit(WorldRenderer *wr) {
     wr->meshJob = job;
     wr->meshJobPending = 1;
 
+#ifdef MC_MACOS9
+    atomic_store(&job->state, JOB_RUNNING);
+    mesh_chunk(job);
+    atomic_store(&job->state, JOB_DONE);
+    job->nextDone = NULL;
+    pthread_mutex_lock(&s_doneMu);
+    if (s_doneTail)
+        s_doneTail->nextDone = job;
+    else
+        s_doneHead = job;
+    s_doneTail = job;
+    pthread_mutex_unlock(&s_doneMu);
+    return;
+#else
     pthread_mutex_lock(&s_queueMu);
     if (s_queueCount >= QUEUE_CAP) {
 
@@ -266,6 +284,7 @@ void ChunkMesher_submit(WorldRenderer *wr) {
     s_queueCount++;
     pthread_cond_signal(&s_queueCv);
     pthread_mutex_unlock(&s_queueMu);
+#endif
 }
 
 void ChunkMesher_cancel(WorldRenderer *wr) {
@@ -324,6 +343,7 @@ int ChunkMesher_flush(void) {
             for (int pass = 0; pass < 2; pass++) {
                 MeshPassResult *res = &job->results[pass];
                 if (res->rawBuffer) {
+                    ChunkMesher_uploadedVerts += res->vertexCount;
                     R_bufferUpload(wr->vbo[pass], res->rawBuffer, res->vertexCount, res->mode,
                                    res->flags);
                     wr->skipRenderPass[pass] = res->hasContent ? 0 : 1;
@@ -357,6 +377,7 @@ int ChunkMesher_flush(void) {
             wr->meshJobPending = 0;
             wr->meshJob = NULL;
             ++uploaded;
+            ++WorldRenderer_chunksUpdated;
         } else {
 
             for (int pass = 0; pass < 2; pass++)

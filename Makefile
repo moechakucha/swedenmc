@@ -427,3 +427,163 @@ serve-wasm:
 clean-wasm:
 	rm -rf $(BUILD_DIR)/wasm $(WASM_TARGET) $(BIN_DIR)/swedenmc.js $(BIN_DIR)/swedenmc.wasm $(BIN_DIR)/swedenmc.data
 	rm -f $(SHADERS_ESSL)
+
+RETRO68_BUILD   ?= $(HOME)/etc/src/Retro68-build
+RETRO68_ROOT    ?= $(RETRO68_BUILD)/toolchain
+RETRO68_PREFIX  ?= $(RETRO68_ROOT)/powerpc-apple-macos
+RETRO68_CC      ?= $(RETRO68_ROOT)/bin/powerpc-apple-macos-gcc
+RETRO68_CXX     ?= $(RETRO68_ROOT)/bin/powerpc-apple-macos-g++
+RETRO68_MAKEPEF ?= $(RETRO68_ROOT)/bin/MakePEF
+RETRO68_REZ     ?= $(RETRO68_ROOT)/bin/Rez
+
+SDL2_DIR        ?= $(if $(wildcard $(BUILD_DIR)/sdl2macos9/SDL-main/libSDL2.a),$(BUILD_DIR)/sdl2macos9,$(RETRO68_BUILD)/sdl2macos9)
+SDL2_INCLUDE    ?= $(SDL2_DIR)/SDL-main/include
+SDL2_LIB        ?= $(SDL2_DIR)/SDL-main/libSDL2.a
+SDL2MAIN_LIB    ?= $(SDL2_DIR)/SDL-main/libSDL2main.a
+
+OPENGL_SDK      ?= $(RETRO68_BUILD)/OpenGL_SDK_1.2
+OPENGL_INCLUDE  ?= $(OPENGL_SDK)/Headers
+OPENGL_LIB      ?= $(OPENGL_SDK)/Libraries/OpenGLLibraryStub.import
+
+MAC9_SHIM_DIR = compat/mac9
+
+MAC9_GCC_INCLUDE = $(shell $(RETRO68_CC) -print-file-name=include 2>/dev/null)
+
+MAC9_DEFINES = \
+	-D__MACOS9__=1 \
+	-D__MACOSCLASSIC__=1 \
+	-DMC_MACOS9=1 \
+	-D_POSIX_TIMERS=200809L \
+	-DCLOCK_REALTIME=0 \
+	-DCLOCK_MONOTONIC=4
+
+MAC9_CFLAGS = \
+	-std=gnu11 -O2 -g \
+	-Wall -Wextra \
+	-include $(MAC9_SHIM_DIR)/mac9_compat.h
+
+MAC9_INCLUDES = \
+	-I$(MAC9_SHIM_DIR) \
+	-I$(RETRO68_PREFIX)/include \
+	$(if $(MAC9_GCC_INCLUDE),-I$(MAC9_GCC_INCLUDE)) \
+	-I$(SDL2_INCLUDE) \
+	-I$(OPENGL_INCLUDE) \
+	-I$(SRC_DIR) \
+	-I$(LIB_DIR)
+
+MAC9_CLANG_CC      ?= clang
+MAC9_CLANG_TARGET  ?= armv7-apple-darwin
+MAC9_CLANG_FLAGS   = \
+	-std=gnu11 \
+	-nostdinc \
+	-target $(MAC9_CLANG_TARGET) \
+	-D_POSIX_TIMERS=200809L \
+	-DCLOCK_REALTIME=0 \
+	-DCLOCK_MONOTONIC=4 \
+	-D__thread= \
+	-DGLFW_INCLUDE_NONE=1 \
+	-DMAC9_CLANGD=1 \
+	-DSDL_DISABLE_ARM_NEON_H=1 \
+	-fapple-pragma-pack \
+	-I$(MAC9_CLANG_INCLUDE) \
+	-Wno-nonportable-include-path \
+	-Wno-macro-redefined \
+	-Wno-pragma-pack \
+	-Wno-incompatible-sysroot
+MAC9_CLANG_PRELUDE = $(CURDIR)/tools/mac9_clang_compat.h
+
+MAC9_BUILD_DIR     = $(BUILD_DIR)/mac9
+MAC9_CLANG_INCLUDE = $(MAC9_BUILD_DIR)/clangd-include
+MAC9_DB            = $(MAC9_BUILD_DIR)/compile_commands.json
+MAC9_FLAGS         = $(MAC9_BUILD_DIR)/compile_flags.txt
+MAC9_SRCS         := $(filter-out $(SRC_DIR)/RendererBGFX.c $(SRC_DIR)/swedenmc.c \
+	$(SRC_DIR)/swedenmc_auth.c $(SRC_DIR)/swedenmc_assets.c, \
+	$(shell find $(SRC_DIR) -name '*.c'))
+MAC9_SHIM_SRCS    := $(wildcard $(MAC9_SHIM_DIR)/*.c)
+MAC9_OBJ_DIR       = $(BUILD_DIR)/mac9/obj
+MAC9_OBJS         := $(patsubst %.c,$(MAC9_OBJ_DIR)/%.o,$(MAC9_SRCS) $(MAC9_SHIM_SRCS))
+MAC9_HEADERS      := $(wildcard $(MAC9_SHIM_DIR)/*.h $(MAC9_SHIM_DIR)/*/*.h $(SRC_DIR)/*.h)
+MAC9_ELF           = $(BIN_DIR)/swedenmc.mac9
+MAC9_PEF           = $(BIN_DIR)/swedenmc.pef
+MAC9_LDFLAGS       = \
+	-L$(SDL2_DIR)/SDL-main \
+	-L$(RETRO68_PREFIX)/lib \
+	-L$(OPENGL_SDK)/Libraries \
+	-Wl,--whole-archive $(SDL2MAIN_LIB) -Wl,--no-whole-archive -lSDL2 \
+	$(OPENGL_LIB) -lDrawSprocketLib -lInputSprocketLib -lThreadsLib -lm
+MAC9_RES           = $(MAC9_SHIM_DIR)/RetroPPCAPPL.r $(SDL2_DIR)/SDL.r
+MAC9_APPL          = bin/SwedenMC.APPL
+MAC9_BIN           = bin/SwedenMC.bin
+MAC9_DIST_DIR      = $(MAC9_BUILD_DIR)/dist
+MAC9_DSK           = bin/SwedenMC.dsk
+MAC9_IMG           = bin/SwedenMC.img.bin
+MINECRAFT_JAR     ?= $(HOME)/etc/retromcp/jars/minecraft.jar
+HFSUTILS          ?= $(RETRO68_BUILD)/hfsutils
+PYTHON            ?= python3
+
+.PHONY: mac9 mac9-bin mac9-dist mac9-img mac9-flags mac9-cc mac9-objs mac9-link mac9-pef mac9-compile-db
+
+mac9-flags:
+	@printf '%s\n' $(MAC9_CFLAGS) $(MAC9_DEFINES) $(MAC9_INCLUDES)
+
+mac9-cc:
+	@test -n "$(FILE)" || { echo "usage: make mac9-cc FILE=src/Foo.c"; exit 1; }
+	@mkdir -p $(MAC9_BUILD_DIR)
+	$(RETRO68_CC) $(MAC9_CFLAGS) $(MAC9_DEFINES) $(MAC9_INCLUDES) \
+		-c $(FILE) -o $(MAC9_BUILD_DIR)/$(notdir $(FILE:.c=.o))
+
+$(MAC9_OBJ_DIR)/%.o: %.c $(MAC9_HEADERS)
+	@mkdir -p $(dir $@)
+	$(RETRO68_CC) $(MAC9_CFLAGS) $(MAC9_DEFINES) $(MAC9_INCLUDES) -c $< -o $@
+
+mac9-objs: $(MAC9_OBJS)
+
+$(MAC9_ELF): $(MAC9_OBJS) $(SDL2_LIB) $(SDL2MAIN_LIB)
+	@mkdir -p $(BIN_DIR)
+	$(RETRO68_CC) -o $@ $(MAC9_OBJS) $(MAC9_LDFLAGS)
+
+$(MAC9_PEF): $(MAC9_ELF)
+	$(RETRO68_MAKEPEF) -o $@ $<
+
+mac9-link: $(MAC9_ELF)
+
+mac9-pef: $(MAC9_PEF)
+
+$(MAC9_APPL): $(MAC9_PEF) $(MAC9_RES)
+	@mkdir -p $(BIN_DIR)
+	rm -f $@
+	$(RETRO68_REZ) -I$(RETRO68_PREFIX)/RIncludes -I$(SDL2_DIR) \
+		--data $< -t APPL -c SWMC -o $@ $(MAC9_RES)
+
+$(MAC9_BIN): $(MAC9_APPL) tools/macbinary.py
+	$(PYTHON) tools/macbinary.py $< $@
+
+mac9-bin: $(MAC9_BIN)
+
+$(MAC9_DSK): $(MAC9_BIN) $(MINECRAFT_JAR) tools/mac9_dist.py
+	$(PYTHON) tools/mac9_dist.py \
+		--app $(MAC9_BIN) \
+		--jar $(MINECRAFT_JAR) \
+		--stage $(MAC9_DIST_DIR) \
+		--out $@ \
+		--hfsutils $(HFSUTILS)
+
+$(MAC9_IMG): $(MAC9_DSK) tools/ndif.py tools/macbinary.py
+	$(PYTHON) tools/ndif.py --image $< --out $@ --name SwedenMC
+
+mac9-img: $(MAC9_IMG)
+
+mac9-dist: $(MAC9_DSK) $(MAC9_IMG)
+
+mac9: mac9-bin mac9-compile-db
+
+mac9-compile-db:
+	@mkdir -p $(MAC9_BUILD_DIR) $(MAC9_CLANG_INCLUDE)/OpenGL
+	@printf '#pragma once\n#include <GL/gl.h>\n' > $(MAC9_CLANG_INCLUDE)/OpenGL/gl.h
+	@printf '%s\n' $(MAC9_CLANG_FLAGS) $(MAC9_DEFINES) $(MAC9_INCLUDES) \
+		-include $(MAC9_CLANG_PRELUDE) > $(MAC9_FLAGS)
+	@$(PYTHON) tools/gen_compile_commands.py \
+		--cc "$(MAC9_CLANG_CC)" \
+		--flags-file "$(MAC9_FLAGS)" \
+		--output "$(MAC9_DB)" \
+		$(MAC9_SRCS) $(MAC9_SHIM_SRCS)

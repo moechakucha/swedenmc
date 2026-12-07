@@ -12,6 +12,11 @@
 #include <time.h>
 
 static ALuint sm_load_buffer(SoundManager *self, const char *path) {
+#ifdef MC_MACOS9
+    (void)self;
+    (void)path;
+    return 0;
+#else
     int i;
     for (i = 0; i < self->bufCacheCount; i++) {
         if (strcmp(self->bufCache[i].path, path) == 0)
@@ -43,6 +48,7 @@ static ALuint sm_load_buffer(SoundManager *self, const char *path) {
     self->bufCache[self->bufCacheCount].buf = buf;
     self->bufCacheCount++;
     return buf;
+#endif
 }
 
 static void SoundManager_tryToSetLibraryAndCodecs(SoundManager *self) {

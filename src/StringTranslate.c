@@ -103,13 +103,34 @@ const char *StringTranslate_translateKey(StringTranslate *self, const char *var1
     return v ? v : var1;
 }
 
+static void trans_java_format(const char *in, char *out, int outSize) {
+    int o = 0;
+    const char *p = in;
+    while (*p && o < outSize - 1) {
+        if (p[0] == '%' && p[1] >= '0' && p[1] <= '9') {
+            const char *q = p + 1;
+            while (*q >= '0' && *q <= '9')
+                ++q;
+            if (*q == '$') {
+                out[o++] = '%';
+                p = q + 1;
+                continue;
+            }
+        }
+        out[o++] = *p++;
+    }
+    out[o] = '\0';
+}
+
 const char *StringTranslate_vtranslateKeyFormat(StringTranslate *self, const char *var1,
                                                 va_list args) {
     const char *fmt = trans_get(self, var1);
     if (!fmt)
         fmt = var1;
     static char buf[1024];
-    vsnprintf(buf, sizeof(buf), fmt, args);
+    static char fmtBuf[1024];
+    trans_java_format(fmt, fmtBuf, (int)sizeof(fmtBuf));
+    vsnprintf(buf, sizeof(buf), fmtBuf, args);
     return buf;
 }
 

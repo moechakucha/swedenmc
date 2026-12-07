@@ -33,6 +33,13 @@ struct WorldChunkManager {
 
     BiomeGenBase **field_4195_d;
     int field_4195_d_size;
+
+    int biomeCacheValid[256];
+    int biomeCacheX[256];
+    int biomeCacheZ[256];
+    double biomeCacheTemp[256];
+    double biomeCacheHumid[256];
+    BiomeGenBase *biomeCacheBiome[256];
 };
 
 extern WorldChunkManagerVtable WorldChunkManager_defaultVtable;

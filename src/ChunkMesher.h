@@ -15,4 +15,6 @@ void ChunkMesher_cancel(WorldRenderer *wr);
 
 int ChunkMesher_flush(void);
 
+extern long ChunkMesher_uploadedVerts;
+
 #endif

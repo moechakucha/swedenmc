@@ -30,7 +30,25 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <stdio.h>
 #include <time.h>
+
+#if defined(MC_MACOS9) && !defined(MAC9_CLANGD)
+static struct timespec s_wt;
+static void wt_start(void) { clock_gettime(CLOCK_MONOTONIC, &s_wt); }
+static void wt_mark(const char *tag) {
+    struct timespec n;
+    clock_gettime(CLOCK_MONOTONIC, &n);
+    long ms = (long)(n.tv_sec - s_wt.tv_sec) * 1000L +
+              (long)(n.tv_nsec - s_wt.tv_nsec) / 1000000L;
+    if (ms >= 100)
+        fprintf(stderr, "[wtick] %s %ldms\n", tag, ms);
+    s_wt = n;
+}
+#else
+#define wt_start() ((void)0)
+#define wt_mark(t) ((void)0)
+#endif
 
 static int World_lightingUpdatesScheduled = 0;
 
@@ -521,7 +539,11 @@ static void world_init_common(World *self) {
 
     self->lockTimestamp = now;
 
+#ifdef MC_MACOS9
+    self->autosavePeriod = 1200;
+#else
     self->autosavePeriod = 40;
+#endif
 
     JavaRandom_new(&self->rand);
 
@@ -933,28 +955,38 @@ void World_setAllowedMobSpawns(World *self, int var1, int var2) {
     self->spawnPeacefulMobs = var2;
 }
 
+static NextTickListEntry s_tickBatch[1024];
+
 int World_TickUpdates(World *self, int var1) {
     int var2 = self->numPendingTicks;
+    int take = 0;
+    int64_t now;
     if (var2 > 1000)
         var2 = 1000;
-    for (int var3 = 0; var3 < var2; ++var3) {
-        NextTickListEntry *var4 = &self->pendingTickList[0];
-        if (!var1 && var4->scheduledTime > WorldInfo_getWorldTime(self->worldInfo))
+    now = WorldInfo_getWorldTime(self->worldInfo);
+    while (take < var2) {
+        if (!var1 && self->pendingTickList[take].scheduledTime > now)
             break;
-        NextTickListEntry entry = self->pendingTickList[0];
-        --self->numPendingTicks;
-        if (self->numPendingTicks > 0)
-            memmove(&self->pendingTickList[0], &self->pendingTickList[1],
-                    (size_t)self->numPendingTicks * sizeof(NextTickListEntry));
+        ++take;
+    }
+    if (take <= 0)
+        return self->numPendingTicks != 0;
+    memcpy(s_tickBatch, self->pendingTickList, (size_t)take * sizeof(NextTickListEntry));
+    self->numPendingTicks -= take;
+    if (self->numPendingTicks > 0)
+        memmove(&self->pendingTickList[0], &self->pendingTickList[take],
+                (size_t)self->numPendingTicks * sizeof(NextTickListEntry));
+    for (int var3 = 0; var3 < take; ++var3) {
+        NextTickListEntry *entry = &s_tickBatch[var3];
         int8_t var5 = 8;
-        if (World_checkChunksExist(self, entry.xCoord - var5, entry.yCoord - var5,
-                                   entry.zCoord - var5, entry.xCoord + var5, entry.yCoord + var5,
-                                   entry.zCoord + var5)) {
-            int var6 = World_getBlockId(self, entry.xCoord, entry.yCoord, entry.zCoord);
-            if (var6 == entry.blockID && var6 > 0) {
+        if (World_checkChunksExist(self, entry->xCoord - var5, entry->yCoord - var5,
+                                   entry->zCoord - var5, entry->xCoord + var5, entry->yCoord + var5,
+                                   entry->zCoord + var5)) {
+            int var6 = World_getBlockId(self, entry->xCoord, entry->yCoord, entry->zCoord);
+            if (var6 == entry->blockID && var6 > 0) {
                 Block_blocksList[var6]->vtable->updateTick(Block_blocksList[var6], self,
-                                                           entry.xCoord, entry.yCoord, entry.zCoord,
-                                                           &self->rand);
+                                                           entry->xCoord, entry->yCoord,
+                                                           entry->zCoord, &self->rand);
             }
         }
     }
@@ -1006,6 +1038,10 @@ void World_updateBlocksAndPlayCaveSounds(World *self) {
         ChunkCoordIntPair *var13 = &self->positionsToUpdate[pi];
         int var3 = var13->chunkXPos * 16;
         int var4 = var13->chunkZPos * 16;
+#ifdef MC_MACOS9
+        if (!World_chunkExists(self, var13->chunkXPos, var13->chunkZPos))
+            continue;
+#endif
         Chunk *var14 =
             self->vtable->getChunkFromChunkCoords(self, var13->chunkXPos, var13->chunkZPos);
         if (!var14)
@@ -1181,6 +1217,7 @@ static void def_updateWeather(World *self) {
 
 void World_tick(World *self) {
 
+    wt_start();
     self->vtable->updateWeather(self);
 
     if (World_isAllPlayersFullyAsleep(self)) {
@@ -1197,6 +1234,7 @@ void World_tick(World *self) {
     }
 
     SpawnerAnimals_performSpawning(self, self->spawnHostileMobs, self->spawnPeacefulMobs);
+    wt_mark("spawn");
 
     if (self->chunkProvider)
         IChunkProvider_unload100OldestChunks(self->chunkProvider);
@@ -1218,8 +1256,10 @@ void World_tick(World *self) {
     self->worldTime = var2;
 
     World_TickUpdates(self, 0);
+    wt_mark("upd");
 
     World_updateBlocksAndPlayCaveSounds(self);
+    wt_mark("blocks");
 }
 
 static void World_saveLevel(World *self) {

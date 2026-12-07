@@ -1,0 +1,4 @@
+# Point clangd at the locally generated Classic Mac OS compile database.
+# The database is produced by `make mac9-compile-db` and is git-ignored.
+CompileFlags:
+  CompilationDatabase: build/mac9

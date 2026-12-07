@@ -1,5 +1,9 @@
 #include "Renderer.h"
+#ifdef MC_MACOS9
+#include <GL/gl.h>
+#else
 #include "glad/gl.h"
+#endif
 #include <GLFW/glfw3.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -12,7 +16,23 @@ struct RBuffer {
     int vertCount;
     int drawMode;
     RFlags flags;
+#ifdef MC_MACOS9
+    GLuint list;
+    unsigned char *owned;
+#endif
 };
+
+#ifdef MC_MACOS9
+int mac9_gl_lists = 1;
+int mac9_gl_fog = 1;
+int mac9_gl_alpha = 1;
+
+static float bits_to_float(int bits) {
+    float f;
+    memcpy(&f, &bits, 4);
+    return f;
+}
+#endif
 
 static void bind_attribs(const void *base, RFlags flags) {
     uintptr_t b = (uintptr_t)base;
@@ -48,9 +68,15 @@ static void gl_init(void *nativeWindowHandle) {
     s_gl_window = (GLFWwindow *)nativeWindowHandle;
     glfwMakeContextCurrent(s_gl_window);
     glfwSwapInterval(1);
+#ifdef MC_MACOS9
+    glDisable(GL_DITHER);
+    glHint(GL_PERSPECTIVE_CORRECTION_HINT, GL_FASTEST);
+    glHint(GL_FOG_HINT, GL_FASTEST);
+#else
     if (!gladLoadGL(glfwGetProcAddress)) {
         fprintf(stderr, "[RendererGL] gladLoadGL failed\n");
     }
+#endif
 }
 static void gl_shutdown(void) {}
 static void gl_beginFrame(void) {}
@@ -61,15 +87,23 @@ static void gl_endFrame(void) {
 
 static RBuffer *gl_bufferCreate(void) {
     RBuffer *buf = (RBuffer *)calloc(1, sizeof(RBuffer));
+#ifndef MC_MACOS9
     glGenBuffers(1, &buf->vbo);
+#endif
     return buf;
 }
 
 static void gl_bufferDestroy(RBuffer *buf) {
     if (!buf)
         return;
+#ifndef MC_MACOS9
     if (buf->vbo)
         glDeleteBuffers(1, &buf->vbo);
+#else
+    if (buf->list)
+        glDeleteLists(buf->list, 1);
+    free(buf->owned);
+#endif
     free(buf);
 }
 
@@ -78,14 +112,69 @@ static void gl_bufferUpload(RBuffer *buf, const void *data, int vertCount, int d
     buf->vertCount = vertCount;
     buf->drawMode = drawMode;
     buf->flags = flags;
+#ifdef MC_MACOS9
+    if (buf->list) {
+        glDeleteLists(buf->list, 1);
+        buf->list = 0;
+    }
+    free(buf->owned);
+    buf->owned = NULL;
+    if (data && vertCount > 0) {
+        if (mac9_gl_lists)
+            buf->list = glGenLists(1);
+        if (buf->list) {
+            const int *p = (const int *)data;
+            glNewList(buf->list, GL_COMPILE);
+            glBegin((GLenum)drawMode);
+            for (int i = 0; i < vertCount; i++, p += 8) {
+                if (flags & R_HAS_TEXTURE)
+                    glTexCoord2f(bits_to_float(p[3]), bits_to_float(p[4]));
+                if (flags & R_HAS_COLOR) {
+                    unsigned int c = (unsigned int)p[5];
+                    glColor4ub((GLubyte)(c >> 24), (GLubyte)(c >> 16), (GLubyte)(c >> 8),
+                               (GLubyte)c);
+                }
+                if (flags & R_HAS_NORMALS) {
+                    unsigned int n = (unsigned int)p[6];
+                    glNormal3b((GLbyte)(n >> 24), (GLbyte)(n >> 16), (GLbyte)(n >> 8));
+                }
+                glVertex3f(bits_to_float(p[0]), bits_to_float(p[1]), bits_to_float(p[2]));
+            }
+            glEnd();
+            glEndList();
+        } else {
+            size_t bytes = (size_t)vertCount * 32;
+            buf->owned = (unsigned char *)malloc(bytes);
+            if (buf->owned)
+                memcpy(buf->owned, data, bytes);
+            else
+                buf->vertCount = 0;
+        }
+    }
+#else
     glBindBuffer(GL_ARRAY_BUFFER, buf->vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(vertCount * 32), data, GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
+#endif
 }
 
 static void gl_bufferDraw(RBuffer *buf, float tx, float ty, float tz) {
     if (!buf || buf->vertCount == 0)
         return;
+#ifdef MC_MACOS9
+    if (!buf->list && !buf->owned)
+        return;
+    glPushMatrix();
+    glTranslatef(tx, ty, tz);
+    if (buf->list) {
+        glCallList(buf->list);
+    } else {
+        bind_attribs(buf->owned, buf->flags);
+        glDrawArrays(buf->drawMode, 0, buf->vertCount);
+        unbind_attribs(buf->flags);
+    }
+    glPopMatrix();
+#else
     glPushMatrix();
     glTranslatef(tx, ty, tz);
     glBindBuffer(GL_ARRAY_BUFFER, buf->vbo);
@@ -94,12 +183,15 @@ static void gl_bufferDraw(RBuffer *buf, float tx, float ty, float tz) {
     unbind_attribs(buf->flags);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glPopMatrix();
+#endif
 }
 
 static void gl_drawImmediate(const void *data, int vertCount, int drawMode, RFlags flags) {
     if (vertCount == 0)
         return;
+#ifndef MC_MACOS9
     glBindBuffer(GL_ARRAY_BUFFER, 0);
+#endif
     bind_attribs(data, flags);
     glDrawArrays(drawMode, 0, vertCount);
     unbind_attribs(flags);
@@ -164,7 +256,15 @@ static void gl_color4f(float r, float g, float b, float a) { glColor4f(r, g, b, 
 static void gl_color3f(float r, float g, float b) { glColor3f(r, g, b); }
 static void gl_normal3f(float x, float y, float z) { glNormal3f(x, y, z); }
 
-static void gl_enable(unsigned int cap) { glEnable(cap); }
+static void gl_enable(unsigned int cap) {
+#ifdef MC_MACOS9
+    if (!mac9_gl_fog && cap == R_FOG)
+        return;
+    if (!mac9_gl_alpha && cap == R_ALPHA_TEST)
+        return;
+#endif
+    glEnable(cap);
+}
 static void gl_disable(unsigned int cap) { glDisable(cap); }
 static void gl_blendFunc(unsigned int sfactor, unsigned int dfactor) {
     glBlendFunc(sfactor, dfactor);
@@ -204,6 +304,24 @@ static void gl_readPixels(int x, int y, int w, int h, unsigned int fmt, unsigned
 
 static void gl_getFloatv(unsigned int pname, float *params) { glGetFloatv(pname, params); }
 
+#ifdef MC_MACOS9
+static int gl_occlusionQueriesSupported(void) { return 0; }
+static void gl_genOcclusionQueries(int n, unsigned int *ids) {
+    (void)n;
+    if (ids)
+        memset(ids, 0, (size_t)n * sizeof(unsigned int));
+}
+static void gl_beginOcclusionQuery(unsigned int id) { (void)id; }
+static void gl_endOcclusionQuery(void) {}
+static int gl_occlusionQueryAvailable(unsigned int id) {
+    (void)id;
+    return 0;
+}
+static unsigned int gl_occlusionQueryResult(unsigned int id) {
+    (void)id;
+    return 0;
+}
+#else
 static int gl_occlusionQueriesSupported(void) { return GLAD_GL_ARB_occlusion_query ? 1 : 0; }
 static void gl_genOcclusionQueries(int n, unsigned int *ids) { glGenQueriesARB(n, (GLuint *)ids); }
 static void gl_beginOcclusionQuery(unsigned int id) {
@@ -220,6 +338,7 @@ static unsigned int gl_occlusionQueryResult(unsigned int id) {
     glGetQueryObjectuivARB((GLuint)id, GL_QUERY_RESULT, &result);
     return (unsigned int)result;
 }
+#endif
 
 void RendererGL_install(void) {
     R_init = gl_init;

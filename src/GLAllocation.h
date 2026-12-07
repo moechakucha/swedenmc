@@ -13,6 +13,8 @@ static inline void glDeleteLists(GLuint l, GLsizei n) {
     (void)l;
     (void)n;
 }
+#elif defined(MC_MACOS9)
+#include <GL/gl.h>
 #else
 #include "glad/gl.h"
 #endif

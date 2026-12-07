@@ -38,6 +38,10 @@ ThreadStatSyncherReceive *ThreadStatSyncherReceive_create(StatsSyncher *var1) {
 }
 
 void ThreadStatSyncherReceive_start(ThreadStatSyncherReceive *self) {
+#ifdef MC_MACOS9
+    ThreadStatSyncherReceive_run(self);
+#else
     pthread_create(&self->thread, NULL, ThreadStatSyncherReceive_run, self);
     pthread_detach(self->thread);
+#endif
 }

@@ -31,9 +31,17 @@ typedef struct ChunkProvider {
     int *droppedChunksSet;
     int droppedChunksCount;
     int droppedChunksCap;
+
+    int loadedAreaX;
+    int loadedAreaZ;
+    int loadDoneValid;
+    unsigned char loadDone[64];
 } ChunkProvider;
 
 ChunkProvider *ChunkProvider_create(World *var1, IChunkLoader *var2, IChunkProvider *var3);
+const IChunkProviderVtable *ChunkProvider_getVtable(void);
+void ChunkProvider_queueUnloadFar(ChunkProvider *self, int cx, int cz, int radius);
+void ChunkProvider_loadArea(ChunkProvider *self, int cx, int cz, int radius);
 void ChunkProvider_destroy(ChunkProvider *self);
 
 #endif
