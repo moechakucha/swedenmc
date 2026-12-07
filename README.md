@@ -1,3 +1,13 @@
+# Classic Mac OS port of SwedenMC
+
+Thanks to the ported [SDL2](https://macintoshgarden.org/apps/sdl2-macos-9-rough-draft) libraries and Apple's own OpenGL SDK, initial port is (mostly) effortless, yet making it behave under Mac OS's cooperative multitasking environment is some REAL hurdle. Expect it to go boom anytime.
+
+In addition to the aforementioned two libraries, Retro68 w/ Apple's Universal Headers is also required to build against Classic Mac OS.
+
+Note that this port is only Beta 1.7.3 *compatible* due to some compromises, rather than being a bug-to-bug identical version of it.
+
+Also the source is honestly kinda sketchy in terms of compliance, so yeah use it at your own risk.
+
 # SwedenMC
 
 A C port of Minecraft Beta 1.7.3. **[swedenmc.net](https://swedenmc.net)**
